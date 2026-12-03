@@ -486,7 +486,8 @@ def analyze(reader, collection, output, fastjet, max_events, jj_window, tau_jet_
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-f", "--inputfile", required=True, type=Path, help="EDM4hep ROOT input file")
+    parser.add_argument("-f", "--inputfile", type=str, default="",help="Optional single EDM4hep ROOT input file")
+    parser.add_argument("-s", "--sample", default="Py8_ONLYSIM_2M_LFV")
     parser.add_argument("-o", "--outfile", type=Path, default=Path("tree_HLFV_TFM.root"))
     parser.add_argument("-w", "--Winter23", choices=("True", "False"), default="False")
     parser.add_argument("--max-events", type=int, default=-1, help="Process this many input events; -1 uses the full sample")
@@ -494,17 +495,55 @@ def main():
     parser.add_argument("--tau-jet-max-angle", type=float, default=TAU_JET_MAX_ANGLE,
                         help="Opening-angle cut in radians for tau–jet matching and cleaning (default: 0.4)")
     args = parser.parse_args()
-    if args.inputfile.resolve() == args.outfile.resolve():
-        parser.error("Use a different path for the output tree.")
     if args.jj_mass_window is not None and (not math.isfinite(args.jj_mass_window) or args.jj_mass_window <= 0):
         parser.error("--jj-mass-window must be positive and finite.")
     if not 0 < args.tau_jet_max_angle <= math.pi:
         parser.error("--tau-jet-max-angle must be in (0, pi].")
 
     ROOT.gROOT.SetBatch(True)
+
+    # ------------------------------------------------------------------
+    # Input files
+    # ------------------------------------------------------------------
+
+    filenames = []
+    if args.inputfile:
+        candidates = [Path(args.inputfile)]
+    else:
+        path = Path("/pnfs/ciemat.es/data/cms/store/user/cepeda/FCC/FullSim/")
+        dir_path = path / args.sample
+        print(f"Reading directory: {dir_path}")
+        if not dir_path.is_dir():
+            parser.error(f"Input directory not found: {dir_path}")
+        candidates = sorted(dir_path.glob("*.root"))
+
+    for filename in candidates:
+        if not filename.is_file():
+            print(f"Skipping missing file: {filename}")
+            continue
+        if filename.resolve() == args.outfile.resolve():
+            parser.error("Use a different path for the output tree.")
+        # Check that the ROOT file is valid
+        root_file = ROOT.TFile.Open(str(filename), "READ")
+        if not root_file or root_file.IsZombie():
+            print(f"Skipping invalid ROOT file: {filename}")
+            if root_file:
+                root_file.Close()
+            continue
+        root_file.Close()
+        filenames.append(str(filename))
+        print(f"Reading file: {filename}")
+    if not filenames:
+        raise RuntimeError("No valid input files found")
+    print(f"Read {len(filenames)} files")
+
+    # ------------------------------------------------------------------
+    # Analysis
+    # ------------------------------------------------------------------
+
     fastjet = load_fastjet()
     collection = "Particle" if args.Winter23 == "True" else "MCParticles"
-    reader = root_io.Reader(str(args.inputfile))
+    reader = root_io.Reader(filenames)
     with ROOT.TFile.Open(str(args.outfile), "RECREATE") as output:
         analyze(reader, collection, output, fastjet, args.max_events,
                 args.jj_mass_window if args.jj_mass_window is not None else math.inf, args.tau_jet_max_angle)

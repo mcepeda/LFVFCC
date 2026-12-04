@@ -100,11 +100,17 @@ N_DURHAM_JETS = 4
 JET_MIN_P = 2.0  # GeV
 TAU_JET_MAX_ANGLE = 0.4  # radians
 OBJECT_COUNTS = {
-    "Muon": "nMuons", "Electron": "nElectrons", "Tau": "nTaus", "Jet": "nJets", "Quark": "nQuarks",
+    "Muon": "nMuons", 
+    "Electron": "nElectrons", 
+    "Tau": "nTaus", 
+    "Tauh": "nTauh", 
+    "Jet": "nJets", 
+    "Quark": "nQuarks",
 }
 OBJECT_KINEMATICS = ("Charge", "P", "Theta", "Phi", "E", "Mass")
 OBJECT_IDS = {
     "Tau": ("GenPi0TauID", "JetIndex"),
+    "Tauh": ("GenPi0TauID", "JetIndex"),
     "Jet": ("ID", "Flavour", "TauOverlap", "TauConstituentOverlap"),
     "Quark": ("ID",),
 }
@@ -225,7 +231,7 @@ def book_tree():
     tree = ROOT.TTree("outtree", "Compact HStudies teaching tree")
     integers = {
         name: array("i", [0]) for name in (
-            *OBJECT_COUNTS.values(), "nTauh", "TrueZ_isHadronic", "TrueZ_decayPDG", "selectedZChannel", "selectedHChannel",
+            *OBJECT_COUNTS.values(), "TrueZ_isHadronic", "TrueZ_decayPDG", "selectedZChannel", "selectedHChannel",
             *DAUGHTER_FIELDS,
         )
     }
@@ -244,7 +250,7 @@ def book_tree():
 
     vectors = {}
     for prefix in OBJECT_COUNTS:
-        kinematics = (*OBJECT_KINEMATICS, "JetAngle") if prefix == "Tau" else OBJECT_KINEMATICS
+        kinematics = (*OBJECT_KINEMATICS, "JetAngle") if prefix in ("Tau", "Tauh") else OBJECT_KINEMATICS
         for kind, fields in (("float", kinematics), ("int", OBJECT_IDS.get(prefix, ()))):
             for field in fields:
                 name = f"{prefix}_{field}"
@@ -373,6 +379,9 @@ def analyze(reader, collection, output, fastjet, max_events, jj_window, tau_jet_
         # 2. Match hadronic taus to the saved jets.
         taus = generator_taus(particles)
         hadronic_taus = [tau for tau in taus if tau.tau_id not in H_TAU_CHANNELS]
+        leptonic_taus = [tau for tau in taus if tau.tau_id in H_TAU_CHANNELS]
+        # Associate all taus to jets, but only use hadronic taus to define the tau overlap flags.
+        associate_taus(leptonic_taus, jets, tau_jet_max_angle)
         tau_overlap = associate_taus(hadronic_taus, jets, tau_jet_max_angle)
         matched_taus = [tau for tau in hadronic_taus if tau.jet >= 0]
 
@@ -391,7 +400,6 @@ def analyze(reader, collection, output, fastjet, max_events, jj_window, tau_jet_
         # candidate must not inherit the previous event's four-vector.
         for buffer in integers.values():
             buffer[0] = 0
-        integers["nTauh"][0] = len(hadronic_taus)
         for field, missing in DAUGHTER_FIELDS.items():
             integers[field][0] = missing
         for buffer in floats.values():
@@ -414,7 +422,7 @@ def analyze(reader, collection, output, fastjet, max_events, jj_window, tau_jet_
                 leptons[abs(pdg)].append(lepton)
                 leptons_by_key[particle_key(particle)] = lepton
         jet_objects = [Candidate(p4, frozenset(indices), 0, i) for i, (p4, indices) in enumerate(jets)]
-        collections = {11: leptons[11], 13: leptons[13], 15: hadronic_taus, 0: jet_objects}
+        collections = {11: leptons[11], 13: leptons[13], 15: taus, 0: jet_objects}
         hadronic_jets = [jet for jet in jet_objects if jet_ids[jet.jet] == 0 and not tau_overlap[jet.jet]]
         _, z_channel, z_pair = select_z_pair(
             leptons, hadronic_taus, hadronic_jets, jj_window, include_tautau=True,
@@ -454,8 +462,11 @@ def analyze(reader, collection, output, fastjet, max_events, jj_window, tau_jet_
             store_p4(floats, "TrueRecoilZ", nominal - true_z)
         if higgs is not None:
             store_p4(floats, "TrueH", particle_p4(higgs), recorded_mass=higgs.getMass())
-        for tau in hadronic_taus:
+        for tau in taus:
             append_object(integers, vectors, "Tau", tau.p4, tau.charge, GenPi0TauID=tau.tau_id,
+                          JetIndex=tau.jet, JetAngle=tau.jet_angle)
+        for tau in hadronic_taus:
+            append_object(integers, vectors, "Tauh", tau.p4, tau.charge, GenPi0TauID=tau.tau_id,
                           JetIndex=tau.jet, JetAngle=tau.jet_angle)
         for jet in jet_objects:
             charge = sum(visible[i].getCharge() for i in jet.indices)
@@ -486,7 +497,8 @@ def analyze(reader, collection, output, fastjet, max_events, jj_window, tau_jet_
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-f", "--inputfile", required=True, type=Path, help="EDM4hep ROOT input file")
+    parser.add_argument("-f", "--inputfile", type=str, default="",help="Optional single EDM4hep ROOT input file")
+    parser.add_argument("-s", "--sample", default="Py8_ONLYSIM_2M_LFV")
     parser.add_argument("-o", "--outfile", type=Path, default=Path("tree_HLFV_TFM.root"))
     parser.add_argument("-w", "--Winter23", choices=("True", "False"), default="False")
     parser.add_argument("--max-events", type=int, default=-1, help="Process this many input events; -1 uses the full sample")
@@ -494,17 +506,55 @@ def main():
     parser.add_argument("--tau-jet-max-angle", type=float, default=TAU_JET_MAX_ANGLE,
                         help="Opening-angle cut in radians for tau–jet matching and cleaning (default: 0.4)")
     args = parser.parse_args()
-    if args.inputfile.resolve() == args.outfile.resolve():
-        parser.error("Use a different path for the output tree.")
     if args.jj_mass_window is not None and (not math.isfinite(args.jj_mass_window) or args.jj_mass_window <= 0):
         parser.error("--jj-mass-window must be positive and finite.")
     if not 0 < args.tau_jet_max_angle <= math.pi:
         parser.error("--tau-jet-max-angle must be in (0, pi].")
 
     ROOT.gROOT.SetBatch(True)
+
+    # ------------------------------------------------------------------
+    # Input files
+    # ------------------------------------------------------------------
+
+    filenames = []
+    if args.inputfile:
+        candidates = [Path(args.inputfile)]
+    else:
+        path = Path("/pnfs/ciemat.es/data/cms/store/user/cepeda/FCC/FullSim/")
+        dir_path = path / args.sample
+        print(f"Reading directory: {dir_path}")
+        if not dir_path.is_dir():
+            parser.error(f"Input directory not found: {dir_path}")
+        candidates = sorted(dir_path.glob("*.root"))
+
+    for filename in candidates:
+        if not filename.is_file():
+            print(f"Skipping missing file: {filename}")
+            continue
+        if filename.resolve() == args.outfile.resolve():
+            parser.error("Use a different path for the output tree.")
+        # Check that the ROOT file is valid
+        root_file = ROOT.TFile.Open(str(filename), "READ")
+        if not root_file or root_file.IsZombie():
+            print(f"Skipping invalid ROOT file: {filename}")
+            if root_file:
+                root_file.Close()
+            continue
+        root_file.Close()
+        filenames.append(str(filename))
+        print(f"Reading file: {filename}")
+    if not filenames:
+        raise RuntimeError("No valid input files found")
+    print(f"Read {len(filenames)} files")
+
+    # ------------------------------------------------------------------
+    # Analysis
+    # ------------------------------------------------------------------
+
     fastjet = load_fastjet()
     collection = "Particle" if args.Winter23 == "True" else "MCParticles"
-    reader = root_io.Reader(str(args.inputfile))
+    reader = root_io.Reader(filenames)
     with ROOT.TFile.Open(str(args.outfile), "RECREATE") as output:
         analyze(reader, collection, output, fastjet, args.max_events,
                 args.jj_mass_window if args.jj_mass_window is not None else math.inf, args.tau_jet_max_angle)

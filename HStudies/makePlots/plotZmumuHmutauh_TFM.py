@@ -33,7 +33,7 @@ def main():
     ROOT.gROOT.SetBatch(True)
     ROOT.gStyle.SetOptStat(0)
     n_muons = ROOT.TH1F("nMuons", "Lepton multiplicities;Objects per event;Events", 6, -0.5, 5.5)
-    n_taus = ROOT.TH1F("nTauh", "", 6, -0.5, 5.5)
+    n_tauhs = ROOT.TH1F("nTauh", "", 6, -0.5, 5.5)
     z_mass = ROOT.TH1F("Z_Mass", "Best opposite-sign dimuon pair;m_{#mu#mu} [GeV];Events / 2 GeV (no cut)", 120, 0, 240)
     h_mass = ROOT.TH1F("H_VisibleMass", "Visible Higgs candidate after the Z mass cut;m_{#mu#tau_{h},vis} [GeV];Events / 2 GeV",
                       120, 0, 240)
@@ -45,12 +45,12 @@ def main():
             parser.error(f"{args.inputfile} has no outtree.")
 
         for row in tree:
-            # 1. Read the parallel object vectors. Tau_* already contains hadronic taus.
+            # 1. Read the parallel object vectors. 
             n_muons.Fill(row.nMuons)
-            n_taus.Fill(row.nTaus)
+            n_tauhs.Fill(row.nTauh)
 
             # Try to see what this does
-            #if row.nMuons<3 or row.nTaus<1:
+            #if row.nMuons<3 or row.nTauhs<1:
             #    continue
 
             muons = []
@@ -81,24 +81,24 @@ def main():
 
             # 3. Pair a remaining muon with an opposite-sign hadronic tau.
             # If several pairs are possible, choose the largest scalar sum of momenta.
-            taus = []
-            for i in range(len(row.Tau_P)):
+            tauhs = []
+            for i in range(len(row.Tauh_P)):
                momentum = ROOT.TVector3()
-               momentum.SetMagThetaPhi(row.Tau_P[i], row.Tau_Theta[i], row.Tau_Phi[i])
-               tau = ROOT.TLorentzVector(momentum, row.Tau_E[i])
-               taus.append(tau)
+               momentum.SetMagThetaPhi(row.Tauh_P[i], row.Tauh_Theta[i], row.Tauh_Phi[i])
+               tauh = ROOT.TLorentzVector(momentum, row.Tauh_E[i])
+               tauhs.append(tauh)
             
             best_higgs = None
             best_higgs_momentum_sum = -1.0
             for i, muon in enumerate(muons):
                 if i in best_z_pair:
                     continue
-                for j, tau in enumerate(taus):
-                    if row.Muon_Charge[i] * row.Tau_Charge[j] >= 0:
+                for j, tauh in enumerate(tauhs):
+                    if row.Muon_Charge[i] * row.Tauh_Charge[j] >= 0:
                         continue
-                    momentum_sum = muon.P() + tau.P()
+                    momentum_sum = muon.P() + tauh.P()
                     if momentum_sum > best_higgs_momentum_sum:
-                        best_higgs = muon + tau
+                        best_higgs = muon + tauh
                         best_higgs_momentum_sum = momentum_sum
             if best_higgs is not None:
                 h_mass.Fill(best_higgs.M())
@@ -106,16 +106,16 @@ def main():
     args.plot_dir.mkdir(parents=True, exist_ok=True)
     canvas = ROOT.TCanvas("ZmumuHmutauh", "Z to mumu, H to mutauh", 900, 650)
     n_muons.SetLineColor(ROOT.kBlue + 1)
-    n_taus.SetLineColor(ROOT.kOrange + 7)
+    n_tauhs.SetLineColor(ROOT.kOrange + 7)
     n_muons.SetLineWidth(3)
-    n_taus.SetLineWidth(3)
-    n_muons.SetMaximum(max(1, 1.2 * max(n_muons.GetMaximum(), n_taus.GetMaximum())))
+    n_tauhs.SetLineWidth(3)
+    n_muons.SetMaximum(max(1, 1.2 * max(n_muons.GetMaximum(), n_tauhs.GetMaximum())))
     n_muons.Draw("HIST")
-    n_taus.Draw("HIST SAME")
+    n_tauhs.Draw("HIST SAME")
     legend = ROOT.TLegend(0.64, 0.73, 0.88, 0.89)
     legend.SetBorderSize(0)
     legend.AddEntry(n_muons, "Muons", "l")
-    legend.AddEntry(n_taus, "Hadronic taus", "l")
+    legend.AddEntry(n_tauhs, "Hadronic taus", "l")
     legend.Draw()
     canvas.SaveAs(str(args.plot_dir / "Lepton_Multiplicities.png"))
 
